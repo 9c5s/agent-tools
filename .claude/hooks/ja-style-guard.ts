@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 // PreToolUse hook. ツールに渡す日本語の文体と表記を検査する
 // description の言語と表記の機械的な違反は exit 2 で止め stderr の理由が Claude に返る
@@ -29,7 +29,11 @@ const REQUIRE_DESC = new Set(['Bash', 'PowerShell'])
 
 // 拒否理由を返す (許可なら null)
 // description があれば日本語判定し 無ければ REQUIRE_DESC のツールのみ欠落として拒否する
-export function checkDescription(toolName: unknown, input: unknown): string | null {
+export function checkDescription(
+  toolName: unknown,
+  input: unknown,
+  requireDescription = true,
+): string | null {
   const desc =
     typeof input === 'object' && input !== null
       ? (input as Record<string, unknown>).description
@@ -38,7 +42,7 @@ export function checkDescription(toolName: unknown, input: unknown): string | nu
     if (JA_RE.test(desc)) return null
     return `description は日本語で書き直すこと (技術用語とコード識別子は原文のまま可): ${desc}`
   }
-  if (typeof toolName === 'string' && REQUIRE_DESC.has(toolName)) {
+  if (requireDescription && typeof toolName === 'string' && REQUIRE_DESC.has(toolName)) {
     return 'description に日本語のコマンド説明を付けること'
   }
   return null
@@ -270,14 +274,14 @@ function isExempt(filePath: unknown, texts: string[]): boolean {
 }
 
 // ツール呼び出しを検査して ブロックする理由と警告に分けて返す
-export function inspect(toolName: unknown, input: unknown): Inspection {
+export function inspect(toolName: unknown, input: unknown, requireDescription = true): Inspection {
   const record =
     typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}
   const { written, command } = textsToInspect(toolName, record)
   const texts = [...written, ...command]
   if (isExempt(record.file_path, texts)) return { block: null, warn: [] }
 
-  const reason = checkDescription(toolName, input)
+  const reason = checkDescription(toolName, input, requireDescription)
   const notation = written.flatMap((text) => checkNotation(text))
   return {
     block: reason ?? (notation.length > 0 ? notation.join('\n') : null),
@@ -286,6 +290,51 @@ export function inspect(toolName: unknown, input: unknown): Inspection {
       ...texts.flatMap((text) => checkEmoji(text)),
       ...command.flatMap((text) => checkNotation(text)),
     ],
+  }
+}
+
+// Codex のパッチをファイル単位に分け 追加行だけを既存の文章検査へ渡す
+export function inspectCodex(toolName: unknown, input: unknown, cwd: unknown): Inspection {
+  const record =
+    typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}
+  if (toolName !== 'apply_patch' || typeof record.command !== 'string') {
+    return inspect(toolName, input, false)
+  }
+
+  const results: Inspection[] = [inspect(toolName, { description: record.description }, false)]
+  const base = typeof cwd === 'string' ? cwd : process.cwd()
+  let filePath: string | undefined
+  let added: string[] = []
+  const flush = () => {
+    if (filePath && added.length > 0) {
+      results.push(
+        inspect('Write', { file_path: resolve(base, filePath), content: added.join('\n') }),
+      )
+    }
+    added = []
+    filePath = undefined
+  }
+
+  for (const line of record.command.split(/\r?\n/)) {
+    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line)
+    if (header) {
+      flush()
+      if (header[1] !== 'Delete') filePath = header[2]
+    } else if (line === '*** End Patch') {
+      flush()
+    } else if (filePath && line.startsWith('+')) {
+      added.push(line.slice(1))
+    } else if (filePath && /^ \s*```/.test(line)) {
+      // 文脈行のフェンスだけを残し コードブロック内の追加行を地の文から除外する
+      added.push(line.slice(1))
+    }
+  }
+  flush()
+
+  const blocks = results.flatMap((result) => (result.block === null ? [] : [result.block]))
+  return {
+    block: blocks.length > 0 ? blocks.join('\n') : null,
+    warn: results.flatMap((result) => result.warn),
   }
 }
 
@@ -724,8 +773,13 @@ if (import.meta.main) {
       if (content !== null) process.stdout.write(displayPayload(content))
       process.exit(0)
     }
-    const result = inspect(payload.tool_name, payload.tool_input)
-    const reasons = [inspectReply(payload), result.block].filter((reason) => reason !== null)
+    const codex = process.argv.includes('--codex')
+    const result = codex
+      ? inspectCodex(payload.tool_name, payload.tool_input, payload.cwd)
+      : inspect(payload.tool_name, payload.tool_input)
+    const reasons = [codex ? null : inspectReply(payload), result.block].filter(
+      (reason) => reason !== null,
+    )
     if (reasons.length > 0) {
       process.stderr.write(blockMessage(reasons.join('\n')))
       process.exit(2)
