@@ -12,17 +12,24 @@ import { join } from 'node:path'
 const HOOK_FILE = /^(setup|sessionstart|cwdchanged|filechanged)-hook-\d+\.sh$/
 const SESSION_ID = /^[0-9A-Za-z-]+$/
 
+// 1 行で完結し 展開を含まない export の行 (これ以外は重複していても意味が変わりうるので残す)
+const EXPORT_LINE = /^export [A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|[A-Za-z0-9_./:@%+,-]*)\r?$/
+
+// 同じ export の行は最後の出現だけを残す (変数の最終的な値を変えないため)
+export function dedupeLines(text: string): string {
+  const lines = text.split('\n')
+  const last = new Map<string, number>()
+  lines.forEach((line, index) => {
+    if (EXPORT_LINE.test(line)) last.set(line, index)
+  })
+  return lines
+    .filter((line, index) => !EXPORT_LINE.test(line) || last.get(line) === index)
+    .join('\n')
+}
+
 function dedupe(path: string): void {
   const text = readFileSync(path, 'utf8')
-  const seen = new Set<string>()
-  const kept: string[] = []
-  for (const line of text.split(/\r?\n/)) {
-    if (line.trim() === '') continue
-    if (seen.has(line)) continue
-    seen.add(line)
-    kept.push(line)
-  }
-  const result = kept.length > 0 ? `${kept.join('\n')}\n` : ''
+  const result = dedupeLines(text)
   if (result !== text) writeFileSync(path, result, 'utf8')
 }
 
@@ -41,4 +48,4 @@ async function main(): Promise<void> {
   }
 }
 
-await main()
+if (import.meta.main) await main()
