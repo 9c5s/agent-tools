@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun ~/.claude/hooks/ja-style-guard.ts --codex",
+            "commandWindows": "bun C:/Users/shun/.claude/hooks/ja-style-guard.ts --codex",
+            "timeout": 5,
+            "statusMessage": "日本語の文体と表記を確認します"
+          }
+        ]
+      }
+    ]
+  }
+}
