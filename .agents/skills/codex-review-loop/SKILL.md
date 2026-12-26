@@ -16,6 +16,7 @@ argument-hint: "[レビュー対象 (ファイルパス / ブランチ / diff �
 
 - `references/verification-sources.md`：HYPOTHESIS を一次資料で検証する際のドメイン別情報源と検証のコツ。検証フェーズに入る前に読む
 - `references/plan-review-checklist.md`：レビュー対象が実装計画書 (Plan) の場合の追加観点。Plan を対象にするなら round 1 の前に必ず読む
+- `references/windows-sandbox.md`：Windows の読み取り専用サンドボックスの起動確認と、Store 版の `pwsh` や `helper_sandbox_lock_failed` による失敗の切り分け、ブローカーの停止を含む復旧手順。起動確認やレビュー中のコマンドの起動に失敗した場合に読む
 
 ## 前提と初期化
 
@@ -31,6 +32,30 @@ script=$(printf '%s\n' "$HOME/.claude/plugins/cache/openai-codex/codex/"*/script
 シェル変数は Bash ツールの呼び出し間で保持されない。以降のコード例の `$script` は、**各呼び出しの冒頭でこの解決行を再実行する**か、解決済みの絶対パスをリテラルで埋めて使う。
 
 3. 一次資料を読む手段 (WebFetch / 各種 docs MCP / Context7) が使えることを確認する。利用可能なツール名はセッションにより異なるため、必要になった時点で ToolSearch で探す
+4. Windows では round 1 の前に、レビューと同じ作業ディレクトリ、Codex CLI、`CODEX_HOME` で読み取り専用サンドボックスの起動を確認する。
+   Microsoft Store 版の PowerShell 7 は `WindowsApps` 配下の実行エイリアスで、サンドボックスのユーザーからは起動できない。
+   そのため PATH から `WindowsApps` を除き、`powershell.exe` で確認する。
+   `codex sandbox --help` で構文を確認する。Codex CLI 0.170.0 の PowerShell では次を実行する：
+
+```powershell
+$env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'WindowsApps' }) -join ';'
+codex sandbox -c 'sandbox_mode="read-only"' -- powershell.exe -NoLogo -NoProfile -Command 'Write-Output "sandbox-readonly-ok"'
+```
+
+終了コードが 0 で、`sandbox-readonly-ok` が出ることを確認してからレビューを投入する。
+失敗した場合は `references/windows-sandbox.md` に従って実行環境を復旧する。
+companion の `task` は既定で `read-only` を明示するため、通常の Codex セッションでコマンドが動くことだけでは、この起動確認の代わりにならない。
+
+companion の `task` で起動する Codex も、PATH 上の `pwsh` を優先してシェルに選ぶ。
+Store 版の `pwsh` を選ぶと、レビュー中のコマンドがすべて `CreateProcessAsUserW failed` で失敗し、レビューが未了になる。
+Windows では、各 round の `task` を投入する Bash の呼び出しの冒頭で、PATH から `WindowsApps` を除く：
+
+```sh
+export PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi 'WindowsApps' | paste -sd: -)
+```
+
+companion はワークスペースごとのブローカーを再利用し、ブローカーは最初に起動したときの PATH を引き継ぐ。
+`WindowsApps` を除く前の PATH で起動済みのブローカーは、`references/windows-sandbox.md` の手順で停止してから投入し直す。
 
 ## 全体フロー
 
@@ -94,6 +119,7 @@ node "$script" task --background --fresh --prompt-file "<scratchpad>/round-1.md"
 - 関連コンテキストへのパス (HANDOFF.md、architecture.md、上位 spec など)
 - レビュー観点の列挙 (セキュリティ / 整合性 / 実現可能性 / 抜け漏れ / 設計判断の妥当性 / ドキュメント可読性。Plan 対象なら `references/plan-review-checklist.md` の観点も追加)
 - 回答フォーマットの指定 (verdict 1 行 + critical/major/minor の優先度別箇条書き、不確実な指摘には HYPOTHESIS タグ)
+- 対象の読み取りや必須の検証を実行環境の障害で行えなかった場合は、`ISSUES` とレビュー未了の理由を返すこと。環境障害は設計やコードの指摘件数と分けて報告する
 
 ### Round 2 以降 (--resume)
 
@@ -142,7 +168,7 @@ round 2 以降のプロンプトに毎回含める観点 (round 6 以降の cros
 
 - `--effort <none|minimal|low|medium|high|xhigh>`：推論努力の調整。round 1 の初回総点検や PASS 判定前の最終 cross-check round は high 以上を検討する。軽微な修正確認 round は既定で十分
 - `--model <model|spark>`：モデル切替 (`spark` は `gpt-5.3-codex-spark` のエイリアス)
-- `--write` は**レビュー用途では付けない**。既定の read-only sandbox が「レビュアーは対象を書き換えない」という独立性を保証している。指摘の反映は検証を挟んで Claude 側が行うのがこのループの分業
+- `--write` は**レビュー用途では付けない**。既定の read-only sandbox が「レビュアーは対象を書き換えない」という独立性を保証している。指摘の反映は検証を挟んで Claude 側が行うのがこのループの分業。例外は、Codex にテストを実行させるために、レビュー対象の外の git 管理外のディレクトリを作業ディレクトリにして投入する場合で、対象へ書き込めないことを確かめてから使う (手順は `references/windows-sandbox.md` の「サンドボックスの中でテストを実行させたい場合」)
 
 ### 完了待ちと中断
 
@@ -156,7 +182,9 @@ node "$script" status <task-id> --wait --timeout-ms 3600000 --json
 - タイムアウトしても異常終了はせず、出力 JSON の `waitTimedOut: true` で判別できる。まだ running なら再度 --wait する
 - job-id 指定で待つため、他の codex job が動いていても誤検知しない (全 job を grep する方式だと無関係な job で待ち続ける)
 - round を中断したい場合 (誤投入や resume 先の間違いなど) は `node "$script" cancel <task-id>` で止める
-- job が failed になった場合は `result <task-id>` で error を確認し、原因を潰してから同じ prompt ファイルで再投入する。応答に verdict 行がない場合は、verdict 行 (PASS / ISSUES) だけを求める短い follow-up を `--resume` で投げる
+- job が failed になった場合は `result <task-id>` で error を確認し、原因を解消してから同じ prompt ファイルで再投入する。
+- job が completed でも、応答本文にサンドボックスの起動失敗や対象の読み取り失敗があればレビュー未了として扱う。Windows の場合は `references/windows-sandbox.md` で切り分け、復旧後に同じ対象と観点を渡してレビューをやり直す。
+- 対象のレビューを実施済みで、応答に verdict 行だけがない場合は、verdict 行 (PASS / ISSUES) を求める短い follow-up を `--resume` で投げる。環境障害で未実施の場合は、verdict 行だけを要求しない。
 
 ### 結果取得
 
@@ -189,6 +217,7 @@ Codex は不確実な指摘に `[HYPOTHESIS]` タグを付ける建前だが、*
 
 verdict 行に `PASS` が出たらループ終了。ただし以下を最終確認する：
 
+- 対象の読み取りや必須の検証に未解消の環境障害がないか。残っていれば `PASS` や job の completed 状態にかかわらずレビュー未了とする
 - 直前 round の指摘に HYPOTHESIS タグが残っていないか (残っていれば実装後の要観測項目として記録する)
 - 「実地検証する」と書いたまま一次資料との突合せが済んでいない項目がないか
 - (ドキュメント対象) 未解決の `<placeholder>` が残っていないか (置換は実装フェーズの仕事だが、存在の把握はここでする)
