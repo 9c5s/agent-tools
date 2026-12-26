@@ -301,6 +301,39 @@ test('inspect は除外マーカーのあるファイルへの Edit を検査し
   }
 })
 
+test('inspect は UNC とデバイスのパスにある除外マーカーを読まない', () => {
+  const path = join(tmpdir(), `ja-style-guard-${Date.now()}-remote.md`)
+  writeFileSync(path, '<!-- ja-style-guard: off -->\n既存の内容\n', 'utf8')
+  // ローカルで読める形のうち 先頭が区切り 2 つになるパスで代用する
+  const remote = process.platform === 'win32' ? `\\\\.\\${path}` : `/${path}`
+  try {
+    const result = inspect('Edit', {
+      file_path: remote,
+      old_string: '既存の内容',
+      new_string: '接続が落ちる場合',
+    })
+    expect(result.warn.join('')).toContain('落ちる')
+  } finally {
+    rmSync(path)
+  }
+})
+
+test('inspect は拡張形式のドライブのパスにある除外マーカーを読む', () => {
+  if (process.platform !== 'win32') return
+  const path = join(tmpdir(), `ja-style-guard-${Date.now()}-extended.md`)
+  writeFileSync(path, '<!-- ja-style-guard: off -->\n既存の内容\n', 'utf8')
+  try {
+    const result = inspect('Edit', {
+      file_path: `\\\\?\\${path}`,
+      old_string: '既存の内容',
+      new_string: '接続が落ちる場合',
+    })
+    expect(result.warn).toEqual([])
+  } finally {
+    rmSync(path)
+  }
+})
+
 test('warningPayload は additionalContext を持つ PreToolUse の JSON を返す', () => {
   const payload = JSON.parse(warningPayload(['指摘 A', '指摘 B']))
   expect(payload.hookSpecificOutput.hookEventName).toBe('PreToolUse')

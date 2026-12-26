@@ -260,11 +260,15 @@ function textsToInspect(
   return { written, command: typeof input.command === 'string' ? [input.command] : [] }
 }
 
+// UNC とデバイスのパス (読むだけで外部のホストへ認証を送りうる)
+// ドライブ文字で始まる拡張形式 (\\?\C:\) はローカルなので外す
+const REMOTE_PATH_RE = /^[\\/]{2}(?!\?[\\/][A-Za-z]:[\\/])/
+
 // 検査から外すかを判定する
 // 書き込む内容のほか 編集先のファイルの先頭にマーカーがある場合も対象にする
 function isExempt(filePath: unknown, texts: string[]): boolean {
   if (texts.some((text) => text.includes(OFF_MARKER))) return true
-  if (typeof filePath !== 'string') return false
+  if (typeof filePath !== 'string' || REMOTE_PATH_RE.test(filePath)) return false
   try {
     return readFileSync(filePath, 'utf8').slice(0, 500).includes(OFF_MARKER)
   } catch {
