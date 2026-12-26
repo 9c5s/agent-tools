@@ -54,8 +54,36 @@ const HALF_PUNCT_RE = /[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}][,.](?![0-9A-Za
 const JA_ASCII_RE =
   /[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}](?<![年月日時分秒])[0-9A-Za-z]|(?<!\\)(?:[0-9](?![年月日時分秒])|[A-Za-z])[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}]/gu
 
-// 日本語の地の文で使わないダッシュ類 (em ダッシュと horizontal bar)
-const DASH_RE = /[—―]/gu
+// 日本語の地の文で使わないダッシュ類 (em ダッシュと horizontal bar と罫線)
+const DASH_RE = /[—―─]/gu
+
+// 閉じ括弧の直後の句点 (「〜しました（補足）。」の形)
+// 開き括弧が同じ行に無いときは閉じ括弧の手前 8 文字だけを拾う
+// 英数字の直後の ( は関数呼び出しとみなし 半角の括弧はそれ以外の補足だけを対象にする
+const PAREN_PERIOD_RE = /（[^（）\n]*）。|[^（）\n]{0,8}）。|(?<![0-9A-Za-z_])\([^()\n]*\)。/gu
+
+// インラインコードを同じ長さの代替文字で覆う (検査から外しつつ元の文と位置を揃えるため)
+function maskInlineCode(line: string): string {
+  return line.replace(/`[^`\n]*`/g, (code) => '￼'.repeat(code.length))
+}
+
+// 括弧の直後の句点を 元の文の該当箇所として返す (インラインコードは中身を表示に残す)
+function findParenPeriods(text: string): string[] {
+  const found: string[] = []
+  for (const line of stripCodeBlocks(text).split('\n')) {
+    const masked = maskInlineCode(line)
+    if (!JA_RE.test(masked)) continue
+    for (const m of masked.matchAll(PAREN_PERIOD_RE)) {
+      const excerpt = line.slice(m.index, m.index + m[0].length)
+      found.push(/^[（(]/u.test(excerpt) ? excerpt : `…${excerpt}`)
+    }
+  }
+  return found
+}
+
+// 絵文字 (絵文字の字形を持つ文字と国旗の地域指示子とキーキャップ)
+// 著作権表示の © ® ™ と通常の矢印 (↔ から ↪) はテキスト記号なので外す
+const EMOJI_RE = /(?![©®™↔-↪])\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/gu
 
 // Markdown のコードブロックを取り除く (サンプルやログの引用を検査しないため)
 function stripCodeBlocks(text: string): string {
@@ -121,12 +149,18 @@ export function checkNotation(text: string): string[] {
   }
   const dash = stripListLabelDash(target).match(DASH_RE)
   if (dash) {
-    found.push('ダッシュ (— ―) を日本語の地の文で使わない (括弧か句点で書き分ける)')
+    found.push('ダッシュと罫線 (— ― ─) を日本語の地の文で使わない 括弧か句点で書き分ける')
   }
   // 中黒が近い間隔で 2 つ以上並ぶ行だけを並列とみなす
   // 固有名詞の内部は 1 つで足り 別々の複合語にある中黒は間隔が開く
   if (lines.some((line) => /・[^・\s]{1,12}・/u.test(line))) {
-    found.push('中黒 (・) を日本語の並列で使わない (読点か「と」に直す)')
+    found.push('中黒 (・) を日本語の並列で使わない 読点か「と」に直す')
+  }
+  const parenPeriod = findParenPeriods(text)
+  if (parenPeriod.length > 0) {
+    found.push(
+      `閉じ括弧の直後に句点を置かない 補足は文の中に組み込むか別の文に分ける: ${[...new Set(parenPeriod)].map((s) => `「${s}」`).join(' ')}`,
+    )
   }
   return found
 }
@@ -136,25 +170,43 @@ export function checkNotation(text: string): string[] {
 const VOCABULARY_RULES: { pattern: RegExp; hint: string }[] = [
   {
     pattern:
-      /落ち(る|た|て|ます)|(?<![見欠])落と(す|し|そう)(?!穴)|(?<!前)倒(す|れる|し)|潰(す|れる|し)|コケ(る|た)|クラッシュ|殺(す|し)|死ぬ|飛(ぶ|んで)|吹っ飛|弾(く|か|い)|叩(く|い)|(?<!\p{sc=Han})回(す|して|した)|撃(つ|って)|(?<!合)流(す|して|れる)|詰まる|素通し|張り付|(?<![破崩損])壊(す|れる|れた)|崩(れる|れた)|効く|載(る|って)|食い違/gu,
+      /落ち(る|た|て|ます)|(?<![見欠])落と(す|し|そう)(?!穴)|(?<!前)倒(す|れる|し)|潰(す|れる|し)|コケ(る|た)|クラッシュ|殺(す|し)|死ぬ|飛(ぶ|んで)|吹っ飛|弾(く|か|い)|叩(く|い)|(?<!\p{sc=Han})回(す|して|した)|撃(つ|って)|(?<!合)流(す|して|れる)|詰まる|素通し|素通り|張り付|(?<![破崩損])壊(す|れる|れた)|崩(す|し|れる|れた)|効く|載(る|って)|食い違|静か(に|な)|黙って|無言で|刺さ(る|り|っ)|筋が(いい|良い|よい)|地味に/gu,
     hint: '擬人化と口語の動詞を使わない (除外される 異常終了する 無効化する のような正式な表現に直す)',
   },
   {
     pattern:
-      /重要なのは|正面から|深掘り|掘り下げ|言語化|多角的|包括的|総合的|不可欠|核心的|鍵となる|根本的|の観点から|という側面から|に他ならない|非常に|(?<!見)極めて|大いに|本章では|見ていく|まとめると|要するに|言えるだろう/gu,
+      /重要なのは|正面から|深掘り|掘り下げ|言語化|多角的|包括的|総合的|不可欠|核心|(?<!\p{sc=Han})鍵(とな|にな|です|を握)|根本的|本質|の観点から|という側面から|に他ならない|非常に|(?<!見)極めて|大いに|本(章|記事|稿)では|この記事では|見てい(く|きま)|まとめると|要するに|言えるだろう|結論から(言|い[うえ]|申し上げ)|潜んで|探求|触れ(る|た|て|ま)|言及|革新的|画期的|革命的|飛躍的|目覚まし|劇的|ゲームチェンジャー|パラダイムシフト|無限の可能性|と言っても過言では|特筆すべき|注目に値する|驚くべきことに|興味深いことに|以下の ?[0-9０-９一二三四五六七八九十]+ ?つの(観点|ポイント|理由)|[0-9０-９]+ ?選(?!\p{sc=Han})/gu,
     hint: 'LLM っぽい空虚な言い回しを使わない (主張をそのまま書く)',
   },
   {
     pattern: /[→⇒]|＝/gu,
-    hint: '矢印と ＝ で因果や手順を省略しない (読点 「の順」 番号付きリストに開く。コードの遷移列はコードブロックに入れる)',
+    hint: '矢印と ＝ で因果や手順を省略しない 読点 「の順」 番号付きリストに開く コードの遷移列はコードブロックに入れる',
   },
   {
     pattern: /いたします|させていただ|でございます|お詫び申し上げ/gu,
-    hint: '過剰な丁寧語を使わない (します です に直す)',
+    hint: '過剰な丁寧語を使わない します です に直す',
   },
   {
-    pattern: /真因|配線/gu,
-    hint: '比喩や直訳の造語を使わない (根本原因 接続 のような標準的な語に直す)',
+    pattern:
+      /真因|配線|(?<![修訂補改])正本|正典|正準|真実源|焼き込|飛行中|第一者|解像度(が|を)(上|高)|手触り|肌感|温度感|熱量|血の通った|腹落ち|羅針盤|車の両輪|潤滑油|架け橋|起爆剤|右腕|相棒|浮き彫り|役割を果たし|焦点を当て|これにより|運(ぶ|んで|んだ)|開かれて(いる|いた|いま)|露出|住んで(いる|いた|いま)|台本|(?<!\p{sc=Han})木(?!\p{sc=Han})/gu,
+    hint: '比喩や直訳の造語と翻訳調の言い回しを使わない 根本原因 接続 スクリプト ツリー のような標準的な語に直す',
+  },
+  {
+    // 落とし穴は穴より先に置く (交替の順に照合されるため)
+    pattern:
+      /入口|土台|事故|瞬間|落とし穴|穴|見落と(す|し|さ)|疑(う|わ|い|っ)|断定|取り違え|混ざ(る|り|っ|ら)|破綻|実害|塞(ぐ|い|が|げ)|溶か(す|し|さ)|踏み込|逃が(す|し|さ)|寄せ(る|て|た|ま)|道具|主役|構図|線引き|別物|定番|定石|素朴|桁違い|走(る|り|っ|ら)|太(る|っ)|見張(る|り|っ)|漏れ(?!なく)|(?<!\p{sc=Han})門(?!\p{sc=Han})|ゲート(?!ウェイ)/gu,
+    hint: 'AI の文章で急増した語を使わない 字義どおりの用法でなければ具体的な語に直す',
+  },
+  {
+    // 確かめの後に活用語尾と確かめ方が続く場合は動詞なので外す
+    pattern:
+      /確かめ(?!る|た|て|ま|ら|れ|よ|ず|な|、|方|にく|やす|つつ|させ)|(?<=の)守り(?!抜|続|通)/gu,
+    hint: '動詞の名詞形の造語を使わない 確かめ 守り を名詞で使わず 確認 検証 検査 のような一般的な語に直す',
+  },
+  {
+    pattern:
+      /いかがでした(か|でしょう)|(参考|お役に立て).{0,6}幸い|ぜひ.{0,15}ください|(素晴らしい|鋭い|興味深い)(ご)?(質問|視点|観点)|(まったく|全く|おっしゃる)(その)?通り|具体的に知りたいことはありますか|他にも何かお手伝いできること|差し支えなければ|正直(に言うと|なところ)|率直に言|一概には言え|ケースバイケース/gu,
+    hint: '会話の定型句 (迎合 締めの挨拶 逆質問 前置き) を書かない 本題だけを書く',
   },
   {
     pattern: JA_ASCII_RE,
@@ -174,6 +226,13 @@ export function checkVocabulary(text: string): string[] {
     }
   }
   return found
+}
+
+// 絵文字の使用を集める (ブロックはせず警告として返す)
+// 日本語を含まない行も対象にする
+export function checkEmoji(text: string): string[] {
+  const emoji = stripInlineCode(stripCodeBlocks(text)).match(EMOJI_RE)
+  return emoji ? [`絵文字を使わない 記号の意味を語で書く: ${[...new Set(emoji)].join(' ')}`] : []
 }
 
 // 検査を止めるマーカー 使用を避ける語彙そのものを列挙する文書で使う
@@ -224,6 +283,7 @@ export function inspect(toolName: unknown, input: unknown): Inspection {
     block: reason ?? (notation.length > 0 ? notation.join('\n') : null),
     warn: [
       ...texts.flatMap((text) => checkVocabulary(text)),
+      ...texts.flatMap((text) => checkEmoji(text)),
       ...command.flatMap((text) => checkNotation(text)),
     ],
   }
