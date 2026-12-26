@@ -138,6 +138,45 @@ test('checkNotation は離れた位置にある別語の中黒を並列として
   ).toEqual([])
 })
 
+test('checkNotation は全角の閉じ括弧の直後の句点を検知する', () => {
+  expect(checkNotation('対応しました（0:36 から稼働）。').join('')).toContain('括弧')
+})
+
+test('checkNotation は半角の閉じ括弧の直後の句点を検知する', () => {
+  expect(checkNotation('対応しました (0:36 から稼働)。').join('')).toContain('括弧')
+})
+
+test('checkNotation は文中の括弧を検知しない', () => {
+  expect(checkNotation('設定（既定値は 0）を変更する。')).toEqual([])
+})
+
+test('checkNotation は句点のない閉じ括弧を検知しない', () => {
+  expect(checkNotation('対応しました（0:36 から稼働）')).toEqual([])
+})
+
+test('checkNotation は関数呼び出しの直後の句点を検知しない', () => {
+  expect(checkNotation('最後に reset()。')).toEqual([])
+})
+
+test('checkNotation はインラインコードとコードブロックの中の括弧と句点を検知しない', () => {
+  expect(checkNotation('出力は `完了（1 秒）。` になる')).toEqual([])
+  expect(checkNotation('```\necho "完了（1 秒）。"\n```')).toEqual([])
+})
+
+test('checkNotation は括弧の直後の句点の箇所を開き括弧からインラインコードを含めて示す', () => {
+  const message = checkNotation(
+    'mouse を null にします（`macos.py`）。分岐を外しました（`HID_POSTED` による切り替えを廃止）。',
+  ).join('')
+  expect(message).toContain('「（`macos.py`）。」')
+  expect(message).toContain('「（`HID_POSTED` による切り替えを廃止）。」')
+})
+
+test('checkNotation は開き括弧が前の行にある箇所を省略記号付きで示す', () => {
+  expect(checkNotation('補足（一行目\n二行目の終わり）。').join('')).toContain(
+    '「…二行目の終わり）。」',
+  )
+})
+
 test('checkVocabulary は擬人化した動詞を検知する', () => {
   expect(checkVocabulary('接続が落ちる場合がある').join('')).toContain('落ちる')
 })
@@ -147,11 +186,21 @@ test('checkVocabulary は「落ち着く」を擬人化として検知しない'
 })
 
 test('checkVocabulary は「見落とし」を擬人化として検知しない', () => {
-  expect(checkVocabulary('境界条件の見落としがある')).toEqual([])
+  expect(checkVocabulary('境界条件の見落としがある').join('')).not.toContain('擬人化')
 })
 
 test('checkVocabulary は「落とし穴」を擬人化として検知しない', () => {
-  expect(checkVocabulary('運用でよくある落とし穴を挙げる')).toEqual([])
+  expect(checkVocabulary('運用でよくある落とし穴を挙げる').join('')).not.toContain('擬人化')
+})
+
+test('checkVocabulary は「見落とし」を AI の文章で急増した語として警告する', () => {
+  expect(checkVocabulary('境界条件の見落としがある').join('')).toContain('急増')
+})
+
+test('checkVocabulary は「落とし穴」を「穴」と分けずに 1 語として警告する', () => {
+  const warn = checkVocabulary('運用でよくある落とし穴を挙げる').join('\n')
+  expect(warn).toContain('急増')
+  expect(warn).toMatch(/: 落とし穴$/m)
 })
 
 test('checkVocabulary は LLM っぽい前置きを検知する', () => {
@@ -441,6 +490,36 @@ test('checkVocabulary は年月日時分秒以外の助数詞の直前の数字�
 test('checkVocabulary は真因と配線を造語として警告する', () => {
   expect(checkVocabulary('真因を特定する').join('')).toContain('真因')
   expect(checkVocabulary('モジュール間の配線を確認する').join('')).toContain('配線')
+})
+
+test('checkVocabulary は名詞の確かめと守りを造語として警告する', () => {
+  expect(checkVocabulary('test: 統合の確かめ').join('')).toContain('確かめ')
+  expect(checkVocabulary('確かめの重さを測る').join('')).toContain('確かめ')
+  expect(checkVocabulary('全体の確かめが済んだ').join('')).toContain('確かめ')
+  expect(checkVocabulary('## 確かめ\n本文').join('')).toContain('確かめ')
+  expect(checkVocabulary('保存の守りを足す').join('')).toContain('守り')
+})
+
+test('checkVocabulary は動詞の確かめると確かめ方を造語として警告しない', () => {
+  expect(checkVocabulary('動作を確かめる')).toEqual([])
+  expect(checkVocabulary('結果を確かめた')).toEqual([])
+  expect(checkVocabulary('値を確かめ、次に進む')).toEqual([])
+  expect(checkVocabulary('確かめ方を書く')).toEqual([])
+  expect(checkVocabulary('実機で確かめにくい')).toEqual([])
+  expect(checkVocabulary('まだ確かめられない')).toEqual([])
+  expect(checkVocabulary('約束を守り続ける')).toEqual([])
+})
+
+test('checkVocabulary は台本と木を直訳の語として警告する', () => {
+  expect(checkVocabulary('起動の台本を書く').join('')).toContain('台本')
+  expect(checkVocabulary('統合の木を作る').join('')).toContain('木')
+  expect(checkVocabulary('テストした木と同じ').join('')).toContain('木')
+})
+
+test('checkVocabulary は熟語の中の木を直訳の語として警告しない', () => {
+  expect(checkVocabulary('木曜日に作業する')).toEqual([])
+  expect(checkVocabulary('樹木の図を描く')).toEqual([])
+  expect(checkVocabulary('作業ツリーを消す')).toEqual([])
 })
 
 test('englishLines は英語の文の行を返す', () => {
